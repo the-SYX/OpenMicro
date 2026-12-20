@@ -62,7 +62,8 @@ pub fn frontmost_app_path() -> Option<String> {
         if process.is_null() {
             return None;
         }
-        let mut buf = [0u16; 1024];
+        // 32,767 UTF-16 units is the longest path Windows allows.
+        let mut buf = vec![0u16; 32_768];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
         CloseHandle(process);
