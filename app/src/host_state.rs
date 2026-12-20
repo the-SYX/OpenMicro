@@ -435,6 +435,7 @@ impl HostState {
             && tx
                 .send(DeviceCmd::SetStandby {
                     minutes: self.config.standby_minutes,
+                    charging_minutes: self.config.standby_minutes_charging,
                 })
                 .is_ok()
             && tx
@@ -984,6 +985,11 @@ impl HostState {
         if slot == config::SLOT_ENC_PRESS && pressed && actions::commit_app_switch() {
             return;
         }
+        // A scroll runs while the stick is deflected; it holds one direction
+        // at a time, so any direction's release ends it.
+        if !pressed && (config::SLOT_JOY_UP..=config::SLOT_JOY_RIGHT).contains(&slot) {
+            actions::stop_scroll();
+        }
         let profile = self.active_device_profile();
         // A held-modifier key is down exactly as long as the control is.
         if !pressed {
@@ -1093,6 +1099,9 @@ impl HostState {
     ) {
         match input.action {
             Action::AppSettings => push_open_settings(effects),
+            // Started here, not on a worker, so a quick flick's release
+            // can't arrive before the scroll begins.
+            Action::Scroll { speed } => actions::start_scroll(speed),
             Action::None => {
                 let emitted = input.emitted;
                 match emitted.kind {

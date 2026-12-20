@@ -421,9 +421,10 @@ impl ActionKind {
 pub const fn classify_action(action: &Action) -> ActionKind {
     match action {
         Action::None | Action::Disabled => ActionKind::None,
-        Action::Keystroke { .. } | Action::AppSwitch { .. } | Action::HoldModifier { .. } => {
-            ActionKind::Keystroke
-        }
+        Action::Keystroke { .. }
+        | Action::AppSwitch { .. }
+        | Action::HoldModifier { .. }
+        | Action::Scroll { .. } => ActionKind::Keystroke,
         Action::Macro { .. } => ActionKind::Macro,
         Action::Run { .. } => ActionKind::Run,
         Action::Open { .. } => ActionKind::Open,

@@ -360,14 +360,6 @@ fn cell_for_slot(slot: usize) -> usize {
     }
 }
 
-fn advanced_after_slot_selection(
-    advanced: bool,
-    _previous_slot: Option<usize>,
-    _slot: usize,
-) -> bool {
-    advanced
-}
-
 fn slots_for_cell(cell: usize) -> &'static [usize] {
     const KEYS: [[usize; 1]; KEY_SLOTS] = [
         [0],
@@ -450,6 +442,7 @@ fn action_kind_label(action: &Action) -> &'static str {
         Action::AppSettings => tr("act_app_settings"),
         Action::AppSwitch { .. } => "App switcher",
         Action::HoldModifier { .. } => "Hold modifier",
+        Action::Scroll { .. } => "Scroll",
         Action::Disabled => tr("act_disabled"),
     }
 }
@@ -986,7 +979,6 @@ pub struct OpenMicro {
     shortcut_list_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
     recording: RecordTarget,
-    advanced: bool,
     macro_draft: Vec<MacroStepEntry>,
     macro_edit_index: Option<usize>,
     installed_apps: Vec<InstalledApp>,
@@ -1048,7 +1040,6 @@ impl OpenMicro {
             shortcut_list_scroll: ScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
             recording: RecordTarget::None,
-            advanced: false,
             macro_draft: Vec::new(),
             macro_edit_index: None,
             installed_apps: behaviors::installed_apps(),
@@ -1480,10 +1471,8 @@ impl OpenMicro {
     }
 
     fn select_slot(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let previous_slot = self.host.selected_slot;
         if self.host.select_slot(slot) {
             self.recording = RecordTarget::None;
-            self.advanced = advanced_after_slot_selection(self.advanced, previous_slot, slot);
             self.sync_inputs(window, cx);
             cx.notify();
         }
@@ -1864,9 +1853,12 @@ impl OpenMicro {
             Action::Open { .. } => 4,
             Action::Media { .. } => 5,
             Action::AppSettings => 6,
+            Action::Scroll { .. } => 7,
         };
+        // Scrolling follows the stick, so only its directions offer it.
+        let kinds = if (SLOT_JOY_UP..=SLOT_JOY_RIGHT).contains(&slot) { 8 } else { 7 };
         let input = &mut self.host.active_profile_mut().inputs[slot];
-        input.action = match wrapped_index(current, 7, delta) {
+        input.action = match wrapped_index(current, kinds, delta) {
             0 => Action::None,
             1 => Action::Keystroke { mods: 0, key: 0x04 },
             2 => Action::Macro { steps: Vec::new() },
@@ -1879,11 +1871,26 @@ impl OpenMicro {
             5 => Action::Media {
                 op: MediaOp::PlayPause,
             },
-            _ => Action::AppSettings,
+            6 => Action::AppSettings,
+            _ => Action::Scroll {
+                speed: crate::config::DEFAULT_SCROLL_SPEED,
+            },
         };
         input.behavior = None;
         self.commit(false, cx);
         self.sync_inputs(window, cx);
+    }
+
+    fn adjust_scroll_speed(&mut self, delta: i8, cx: &mut Context<Self>) {
+        let Some(slot) = self.host.selected_slot else {
+            return;
+        };
+        let Action::Scroll { speed } = &mut self.host.active_profile_mut().inputs[slot].action
+        else {
+            return;
+        };
+        *speed = speed.saturating_add_signed(delta).clamp(1, 10);
+        self.commit(true, cx);
     }
 
     fn cycle_media_action(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -2443,21 +2450,27 @@ impl OpenMicro {
             )
     }
 
-    fn cycle_standby(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let current = self.host.config.standby_minutes;
-        let index = STANDBY_CHOICES.iter().position(|m| *m == current).unwrap_or(1) as isize;
+    fn cycle_standby(&mut self, charging: bool, delta: isize, cx: &mut Context<Self>) {
+        let config = &mut self.host.config;
+        let minutes = if charging {
+            &mut config.standby_minutes_charging
+        } else {
+            &mut config.standby_minutes
+        };
+        let index = STANDBY_CHOICES.iter().position(|m| *m == *minutes).unwrap_or(1) as isize;
         let next = (index + delta).rem_euclid(STANDBY_CHOICES.len() as isize) as usize;
-        self.host.config.standby_minutes = STANDBY_CHOICES[next];
+        *minutes = STANDBY_CHOICES[next];
         if let Some(tx) = &self.host.device_tx {
             let _ = tx.send(DeviceCmd::SetStandby {
                 minutes: self.host.config.standby_minutes,
+                charging_minutes: self.host.config.standby_minutes_charging,
             });
         }
         self.commit(false, cx);
     }
 
-    fn standby_label(&self) -> String {
-        match self.host.config.standby_minutes {
+    fn standby_label(minutes: u16) -> String {
+        match minutes {
             0 => tr("standby_never").to_string(),
             1 => "1 minute".to_string(),
             m => format!("{m} minutes"),
@@ -3700,17 +3713,9 @@ impl OpenMicro {
                     BadgeTone::Neutral
                 },
             ))
-            .child(
-                controls::toggle_face(tr("advanced"), self.advanced, true)
-                    .id("toggle-advanced-rotator")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.advanced = !this.advanced;
-                        cx.notify();
-                    })),
-            )
-            .when(self.advanced, |editor| {
+            .child({
                 let slot = self.host.selected_slot.unwrap_or(SLOT_ENC_CW);
-                editor.child(self.render_advanced_editor(slot, cx))
+                self.render_advanced_editor(slot, cx)
             })
     }
 
@@ -3952,26 +3957,7 @@ impl OpenMicro {
             None => {}
         }
 
-        editor
-            .child(
-                controls::toggle_face(tr("advanced"), self.advanced, true)
-                    .id("toggle-advanced")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.advanced = !this.advanced;
-                        if !this.advanced
-                            && this.host.selected_slot.is_some_and(|slot| {
-                                cell_for_slot(slot) == CELL_TOUCH && slot != SLOT_TOUCH_TAP
-                            })
-                        {
-                            this.select_slot(SLOT_TOUCH_TAP, window, cx);
-                        } else {
-                            cx.notify();
-                        }
-                    })),
-            )
-            .when(self.advanced, |editor| {
-                editor.child(self.render_advanced_editor(slot, cx))
-            })
+        editor.child(self.render_advanced_editor(slot, cx))
     }
 
     fn render_advanced_editor(&self, slot: usize, cx: &mut Context<Self>) -> Div {
@@ -4320,6 +4306,25 @@ impl OpenMicro {
                     BadgeTone::Info,
                 ));
             }
+            Action::Scroll { speed } => {
+                editor = editor
+                    .child(controls::status_rail(
+                        "SCROLL",
+                        "Pans the view like a two-finger swipe while the stick is pushed. Push further to scroll faster.",
+                        BadgeTone::Info,
+                    ))
+                    .child(inspector_field(
+                        "SPEED".to_string(),
+                        "Set per direction, 1 to 10. Higher is faster.",
+                        controls::cycle_control(
+                            speed.to_string(),
+                            ("scroll-speed", 0usize).into(),
+                            ("scroll-speed", 1usize).into(),
+                            cx.listener(|this, _, _, cx| this.adjust_scroll_speed(-1, cx)),
+                            cx.listener(|this, _, _, cx| this.adjust_scroll_speed(1, cx)),
+                        ),
+                    ));
+            }
             Action::HoldModifier { mods } => {
                 editor = editor.child(controls::status_rail(
                     "HOLD",
@@ -4469,25 +4474,9 @@ impl OpenMicro {
         ));
 
         if !matches!(mode, JoystickMode::Mouse | JoystickMode::Grade) {
-            editor = editor.child(pixel::divider()).child(
-                controls::toggle_face(
-                    if mode == JoystickMode::Custom {
-                        "CUSTOM SLOT EDITOR"
-                    } else {
-                        tr("advanced")
-                    },
-                    self.advanced || mode == JoystickMode::Custom,
-                    true,
-                )
-                .id("toggle-joystick-advanced")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.advanced = !this.advanced;
-                    cx.notify();
-                })),
-            );
-            if self.advanced || mode == JoystickMode::Custom {
-                editor = editor.child(self.render_advanced_editor(slot, cx));
-            }
+            editor = editor
+                .child(pixel::divider())
+                .child(self.render_advanced_editor(slot, cx));
         }
         editor
     }
@@ -4758,11 +4747,22 @@ impl OpenMicro {
                 tr("standby_after").to_uppercase(),
                 tr("standby_note"),
                 controls::cycle_control(
-                    self.standby_label(),
+                    Self::standby_label(self.host.config.standby_minutes),
                     ("settings-standby", 0usize).into(),
                     ("settings-standby", 1usize).into(),
-                    cx.listener(|this, _, _, cx| this.cycle_standby(-1, cx)),
-                    cx.listener(|this, _, _, cx| this.cycle_standby(1, cx)),
+                    cx.listener(|this, _, _, cx| this.cycle_standby(false, -1, cx)),
+                    cx.listener(|this, _, _, cx| this.cycle_standby(false, 1, cx)),
+                ),
+            ))
+            .child(inspector_field(
+                tr("standby_after_charging").to_uppercase(),
+                tr("standby_charging_note"),
+                controls::cycle_control(
+                    Self::standby_label(self.host.config.standby_minutes_charging),
+                    ("settings-standby-charging", 0usize).into(),
+                    ("settings-standby-charging", 1usize).into(),
+                    cx.listener(|this, _, _, cx| this.cycle_standby(true, -1, cx)),
+                    cx.listener(|this, _, _, cx| this.cycle_standby(true, 1, cx)),
                 ),
             ))
             .child(inspector_field(
@@ -6419,6 +6419,35 @@ fn should_hide_dashboard_on_start(
     hidden_launch && show_menubar && menubar_available
 }
 
+/// The main screen minus the menu bar and Dock, in top-left-origin points,
+/// so the window opens large without going fullscreen.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+fn initial_window_bounds(_cx: &App) -> Option<Bounds<gpui::Pixels>> {
+    use cocoa::base::{id, nil};
+    use cocoa::foundation::NSRect;
+    use objc::{class, msg_send, sel, sel_impl};
+
+    unsafe {
+        let screen: id = msg_send![class!(NSScreen), mainScreen];
+        if screen == nil {
+            return None;
+        }
+        let frame: NSRect = msg_send![screen, frame];
+        let visible: NSRect = msg_send![screen, visibleFrame];
+        let top = frame.size.height - (visible.origin.y + visible.size.height);
+        Some(Bounds::new(
+            point(px(visible.origin.x as f32), px(top as f32)),
+            size(px(visible.size.width as f32), px(visible.size.height as f32)),
+        ))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn initial_window_bounds(cx: &App) -> Option<Bounds<gpui::Pixels>> {
+    cx.primary_display().map(|display| display.bounds())
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unexpected_cfgs)]
 fn app_was_launched_hidden() -> bool {
@@ -6607,7 +6636,8 @@ pub fn run() {
             &include_bytes!("../resources/lucide.ttf")[..],
         )]);
 
-        let bounds = Bounds::centered(None, size(px(820.), px(500.)), cx);
+        let bounds = initial_window_bounds(cx)
+            .unwrap_or_else(|| Bounds::centered(None, size(px(820.), px(500.)), cx));
         let hidden_launch = app_was_launched_hidden();
         let mut hide_dashboard_on_start = false;
         cx.open_window(
@@ -6703,16 +6733,6 @@ mod tests {
         assert!(effective_dock_icon_visible(false, true));
         assert!(effective_dock_icon_visible(true, false));
         assert!(effective_dock_icon_visible(true, true));
-    }
-
-    #[test]
-    fn slot_selection_never_changes_the_advanced_editor_state() {
-        for previous in 0..crate::config::SLOT_COUNT {
-            for next in 0..crate::config::SLOT_COUNT {
-                assert!(advanced_after_slot_selection(true, Some(previous), next));
-                assert!(!advanced_after_slot_selection(false, Some(previous), next));
-            }
-        }
     }
 
     #[test]

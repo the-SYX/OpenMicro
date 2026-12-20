@@ -13,6 +13,7 @@
 //! permission story (`accessibility_trusted` / `needs_permission` /
 //! `open_permission_settings`) lives next to the code it gates.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::thread;
@@ -76,6 +77,8 @@ fn run_blocking(action: &Action) {
         Action::AppSwitch { reverse } => app_switch(*reverse),
         // Press and release are separate events; see `hold_modifiers`.
         Action::HoldModifier { .. } | Action::Disabled => {}
+        // Runs until the joystick is released; see `start_scroll`.
+        Action::Scroll { speed } => start_scroll(*speed),
     }
 }
 
@@ -253,6 +256,136 @@ fn app_switch(reverse: bool) {
         }
         let _ = enigo.key(Key::Meta, Direction::Release);
     });
+}
+
+// ---------------------------------------------------------------------------
+// Joystick scrolling
+// ---------------------------------------------------------------------------
+
+/// The joystick's latest angle and deflection, as f32 bits (angle high,
+/// deflection low). Angle 0 is right, .25 down, .5 left, .75 up.
+static STICK: AtomicU64 = AtomicU64::new(0);
+/// Bumped on every start and stop; a scroll thread runs while it matches.
+static SCROLL_GEN: AtomicU64 = AtomicU64::new(0);
+
+const SCROLL_TICK: Duration = Duration::from_millis(16);
+/// Deflection where the stock stick registers a direction.
+const SCROLL_DEADZONE: f32 = 0.5;
+
+/// Record a joystick reading for a running scroll to follow.
+pub fn set_stick(angle: f32, deflection: f32) {
+    let bits = (u64::from(angle.to_bits()) << 32) | u64::from(deflection.to_bits());
+    STICK.store(bits, Ordering::Relaxed);
+}
+
+fn stick() -> (f32, f32) {
+    let bits = STICK.load(Ordering::Relaxed);
+    (f32::from_bits((bits >> 32) as u32), f32::from_bits(bits as u32))
+}
+
+/// Pixels per tick on each axis for a reading: (vertical, horizontal),
+/// positive moving the view up and left. Speed rises on a squared curve
+/// from a fifth of the maximum at the deadzone to all of it at full tilt.
+fn scroll_step(angle: f32, deflection: f32, speed: u8) -> (f32, f32) {
+    if deflection < SCROLL_DEADZONE {
+        return (0.0, 0.0);
+    }
+    let t = ((deflection - SCROLL_DEADZONE) / (1.0 - SCROLL_DEADZONE)).clamp(0.0, 1.0);
+    let pixels = f32::from(speed.clamp(1, 10)) * 6.0 * (0.2 + 0.8 * t * t);
+    let theta = angle * std::f32::consts::TAU;
+    (-theta.sin() * pixels, -theta.cos() * pixels)
+}
+
+/// Scroll along the stick until `stop_scroll`, replacing any running scroll.
+pub fn start_scroll(speed: u8) {
+    let generation = SCROLL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    thread::spawn(move || {
+        let (mut carry_y, mut carry_x) = (0.0f32, 0.0f32);
+        while SCROLL_GEN.load(Ordering::SeqCst) == generation {
+            let (angle, deflection) = stick();
+            if deflection < SCROLL_DEADZONE {
+                break;
+            }
+            let (dy, dx) = scroll_step(angle, deflection, speed);
+            carry_y += dy;
+            carry_x += dx;
+            let (y, x) = (carry_y.trunc(), carry_x.trunc());
+            carry_y -= y;
+            carry_x -= x;
+            if y != 0.0 || x != 0.0 {
+                post_scroll(y as i32, x as i32);
+            }
+            thread::sleep(SCROLL_TICK);
+        }
+    });
+}
+
+pub fn stop_scroll() {
+    SCROLL_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+/// One pixel-precise scroll event, the kind a trackpad sends.
+#[cfg(target_os = "macos")]
+fn post_scroll(vertical: i32, horizontal: i32) {
+    use std::ffi::c_void;
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateScrollWheelEvent2(
+            source: *mut c_void,
+            units: u32,
+            wheel_count: u32,
+            wheel1: i32,
+            wheel2: i32,
+            wheel3: i32,
+        ) -> *mut c_void;
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *mut c_void);
+    }
+    const PIXEL_UNITS: u32 = 0;
+    const HID_TAP: u32 = 0;
+    // SAFETY: a null source is allowed; the event is released after posting.
+    unsafe {
+        let event = CGEventCreateScrollWheelEvent2(
+            std::ptr::null_mut(),
+            PIXEL_UNITS,
+            2,
+            vertical,
+            horizontal,
+            0,
+        );
+        if event.is_null() {
+            return;
+        }
+        CGEventPost(HID_TAP, event);
+        CFRelease(event);
+    }
+}
+
+/// Elsewhere only whole-line scrolls exist, so pixels are batched into lines.
+#[cfg(not(target_os = "macos"))]
+fn post_scroll(vertical: i32, horizontal: i32) {
+    use enigo::{Axis, Mouse};
+    use std::sync::atomic::AtomicI32;
+    static LINES: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+    const PIXELS_PER_LINE: i32 = 40;
+    let Some(mut enigo) = new_enigo() else {
+        return;
+    };
+    for (i, (pixels, axis)) in [(vertical, Axis::Vertical), (horizontal, Axis::Horizontal)]
+        .into_iter()
+        .enumerate()
+    {
+        let total = LINES[i].fetch_add(pixels, Ordering::Relaxed) + pixels;
+        let lines = total / PIXELS_PER_LINE;
+        if lines != 0 {
+            LINES[i].fetch_sub(lines * PIXELS_PER_LINE, Ordering::Relaxed);
+            // enigo scrolls down and right for positive lengths.
+            let _ = enigo.scroll(-lines, axis);
+        }
+    }
 }
 
 /// Press (`down`) or release the modifiers in `mods`, on the caller's thread
@@ -587,7 +720,8 @@ pub fn needs_permission(action: &Action) -> bool {
         Action::Keystroke { .. }
         | Action::Media { .. }
         | Action::AppSwitch { .. }
-        | Action::HoldModifier { .. } => true,
+        | Action::HoldModifier { .. }
+        | Action::Scroll { .. } => true,
         Action::Macro { steps } => steps.iter().any(|e| {
             e.enabled
                 && matches!(
@@ -630,6 +764,7 @@ pub fn describe(action: &Action) -> String {
         Action::AppSwitch { reverse: false } => "Next app".to_string(),
         Action::AppSwitch { reverse: true } => "Previous app".to_string(),
         Action::HoldModifier { mods } => format!("Hold {}", mods_label(*mods)),
+        Action::Scroll { .. } => "Scroll".to_string(),
         Action::Disabled => "Do nothing".to_string(),
     }
 }
@@ -758,7 +893,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hid_map_covers_the_basics() {
+    fn scroll_follows_the_stick() {
+        let (up, _) = scroll_step(0.75, 1.0, 5);
+        let (down, _) = scroll_step(0.25, 1.0, 5);
+        let (_, right) = scroll_step(0.0, 1.0, 5);
+        assert!(up > 29.0 && down < -29.0 && right < -29.0);
+        assert_eq!(scroll_step(0.75, 0.3, 5), (0.0, 0.0));
+        let (gentle, _) = scroll_step(0.75, 0.5, 5);
+        assert!(gentle > 5.0 && gentle < 7.0);
+    }
+
+    #[test]
+        fn hid_map_covers_the_basics() {
         if cfg!(target_os = "macos") {
             assert_eq!(hid_to_enigo(0x04), Some(Key::Other(0x00))); // kVK_ANSI_A
             assert_eq!(hid_to_enigo(0x27), Some(Key::Other(0x1D))); // kVK_ANSI_0

@@ -113,6 +113,12 @@ fn default_true() -> bool {
     true
 }
 
+pub const DEFAULT_SCROLL_SPEED: u8 = 5;
+
+fn default_scroll_speed() -> u8 {
+    DEFAULT_SCROLL_SPEED
+}
+
 /// One macro step plus its enabled flag (the PRD's per-step disable). The
 /// flatten + default keep step JSON from before the flag loading unchanged.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -162,6 +168,12 @@ pub enum Action {
     /// held, like pressing Shift itself.
     HoldModifier {
         mods: u8,
+    },
+    /// Pan the view like a two-finger trackpad swipe while the joystick is
+    /// deflected, following its live angle; pushing further scrolls faster.
+    Scroll {
+        #[serde(default = "default_scroll_speed")]
+        speed: u8,
     },
     /// Do nothing, even where the default profile binds this input.
     Disabled,
@@ -1026,9 +1038,12 @@ pub struct AppConfig {
     /// the default profile.
     #[serde(default = "default_true")]
     pub auto_switch: bool,
-    /// Minutes without pad input before the lights dim (0 = never).
+    /// Minutes without pad input before the lights dim on battery (0 = never).
     #[serde(default = "default_standby_minutes")]
     pub standby_minutes: u16,
+    /// The same while the pad is charging (plugged in).
+    #[serde(default = "default_standby_minutes")]
+    pub standby_minutes_charging: u16,
     /// Underglow brightness on the stock pad; None follows `led_brightness`.
     #[serde(default)]
     pub ambient_brightness: Option<u8>,
@@ -1057,6 +1072,7 @@ impl Default for AppConfig {
             activity_status_colors: ActivityStatusColors::default(),
             auto_switch: true,
             standby_minutes: DEFAULT_STANDBY_MINUTES,
+            standby_minutes_charging: DEFAULT_STANDBY_MINUTES,
             ambient_brightness: None,
         }
     }
@@ -1604,6 +1620,7 @@ fn migrate_legacy(legacy: LegacyConfig) -> AppConfig {
         activity_status_colors: ActivityStatusColors::default(),
         auto_switch: true,
         standby_minutes: DEFAULT_STANDBY_MINUTES,
+        standby_minutes_charging: DEFAULT_STANDBY_MINUTES,
             ambient_brightness: None,
     }
 }
@@ -2441,6 +2458,7 @@ mod tests {
             activity_status_colors: ActivityStatusColors::default(),
             auto_switch: true,
             standby_minutes: DEFAULT_STANDBY_MINUTES,
+            standby_minutes_charging: DEFAULT_STANDBY_MINUTES,
             ambient_brightness: None,
         };
         sanitize(&mut cfg);

@@ -308,9 +308,11 @@ pub enum DeviceCmd {
         /// Let the pad breathe the colour itself (stock pad only).
         breathe: bool,
     },
-    /// Minutes without input before the stock pad's lights dim (0 = never).
+    /// Minutes without input before the stock pad's lights dim (0 = never),
+    /// on battery and while charging.
     SetStandby {
         minutes: u16,
+        charging_minutes: u16,
     },
     /// Stock pad underglow brightness; None follows the backlight.
     SetAmbientBrightness {

@@ -33,6 +33,7 @@ use crate::config::{
     SLOT_JOY_RIGHT, SLOT_JOY_UP,
 };
 use crate::device::{DeviceCmd, DeviceMsg, PadEvent, UpdateMsg};
+use crate::actions;
 use crate::events;
 
 pub const STOCK_VID: u16 = 0x303A;
@@ -192,10 +193,11 @@ pub fn parse_notification(msg: &Value, stick: &mut Stick) -> Vec<StockInput> {
         }
         Some("v.oai.rad") => {
             let d = params.get("d").and_then(Value::as_f64).unwrap_or(0.0);
+            let a = params.get("a").and_then(Value::as_f64).unwrap_or(0.0);
+            actions::set_stick(a as f32, d as f32);
             let dir = (d >= 0.5).then(|| {
                 // a: 0 right, .25 down, .5 left, .75 up -> PadEvent dir
                 // (0 up, 1 down, 2 left, 3 right).
-                let a = params.get("a").and_then(Value::as_f64).unwrap_or(0.0);
                 match ((a * 4.0).round() as i64).rem_euclid(4) {
                     0 => 3,
                     1 => 1,
@@ -358,8 +360,12 @@ struct State {
     /// The LEDs dim after a quiet spell; keys showing a live status keep
     /// full brightness.
     dimmed: bool,
-    /// Idle time before dimming; `None` never dims.
-    dim_after: Option<Duration>,
+    /// Idle time before dimming on battery and while charging; `None`
+    /// never dims.
+    dim_after_battery: Option<Duration>,
+    dim_after_charging: Option<Duration>,
+    /// Last charging state the pad reported.
+    charging: bool,
     last_input: Instant,
     /// No writes while the display sleeps; the LEDs are refreshed on resume.
     paused: bool,
@@ -384,7 +390,9 @@ impl State {
             breathe_keys: [false; AGENT_KEYS],
             agent_leds_dirty: false,
             dimmed: false,
-            dim_after: Some(Duration::from_secs(60)),
+            dim_after_battery: Some(Duration::from_secs(60)),
+            dim_after_charging: Some(Duration::from_secs(60)),
+            charging: false,
             last_input: Instant::now(),
             paused: false,
             next_id: 0,
@@ -407,6 +415,23 @@ impl State {
     fn id(&mut self) -> u16 {
         self.next_id = self.next_id % 900 + 1;
         self.next_id
+    }
+
+    /// Idle time before dimming for the current power source.
+    fn dim_after(&self) -> Option<Duration> {
+        if self.charging {
+            self.dim_after_charging
+        } else {
+            self.dim_after_battery
+        }
+    }
+
+    /// Undim if the current timeout no longer covers the idle time.
+    fn recheck_dim(&mut self, dev: &HidDevice) {
+        if self.dimmed && self.dim_after().map_or(true, |after| self.last_input.elapsed() < after) {
+            self.dimmed = false;
+            self.apply_leds(dev);
+        }
     }
 
     /// `level` as shown right now (reduced while idle-dimmed).
@@ -678,6 +703,10 @@ pub fn serve(
                     if id.is_some() && id == battery_id {
                         battery_id = None;
                         if let Some(battery) = parse_battery(&msg) {
+                            if let DeviceMsg::Battery { charging, .. } = battery {
+                                state.charging = charging;
+                                state.recheck_dim(dev);
+                            }
                             events::post(battery);
                         }
                         log_pad_status(&msg, state.last_input.elapsed());
@@ -693,7 +722,7 @@ pub fn serve(
         }
         if !state.paused
             && !state.dimmed
-            && state.dim_after.is_some_and(|after| state.last_input.elapsed() >= after)
+            && state.dim_after().is_some_and(|after| state.last_input.elapsed() >= after)
         {
             state.dimmed = true;
             state.apply_leds(dev);
@@ -866,12 +895,11 @@ fn handle_cmd(dev: &HidDevice, state: &mut State, cmd: DeviceCmd) {
                 state.agent_leds_dirty = true;
             }
         }
-        DeviceCmd::SetStandby { minutes } => {
-            state.dim_after = (minutes > 0).then(|| Duration::from_secs(minutes as u64 * 60));
-            if state.dimmed && state.dim_after.map_or(true, |after| state.last_input.elapsed() < after) {
-                state.dimmed = false;
-                state.apply_leds(dev);
-            }
+        DeviceCmd::SetStandby { minutes, charging_minutes } => {
+            let after = |m: u16| (m > 0).then(|| Duration::from_secs(m as u64 * 60));
+            state.dim_after_battery = after(minutes);
+            state.dim_after_charging = after(charging_minutes);
+            state.recheck_dim(dev);
         }
         DeviceCmd::ReadKeymap => events::post(state.keymap_msg()),
         DeviceCmd::FactoryReset => {
