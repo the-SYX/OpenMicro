@@ -1640,7 +1640,7 @@ fn parse_any(text: &str) -> Option<AppConfig> {
 // ---------------------------------------------------------------------------
 
 fn config_path() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("OpenMicro").join("config.json"))
+    Some(dirs::config_dir()?.join(crate::APP_NAME).join("config.json"))
 }
 
 /// Load the config, migrating the legacy schema if that's what's on disk.

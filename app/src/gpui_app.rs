@@ -531,7 +531,7 @@ fn apply_launch_at_login(enable: bool) -> Result<(), String> {
     let app_path = exe.as_path();
     let mut builder = auto_launch::AutoLaunchBuilder::new();
     builder
-        .set_app_name("OpenMicro")
+        .set_app_name(crate::APP_NAME)
         .set_app_path(&app_path.display().to_string());
     #[cfg(target_os = "macos")]
     builder.set_args(&["--hidden"]);
@@ -865,10 +865,16 @@ trait Pipe: Sized {
 
 impl<T> Pipe for T {}
 
-/// "Zoom" for `/Applications/Zoom.app`.
+/// "Zoom" for `/Applications/Zoom.app`, "EXCEL" for `C:\...\EXCEL.EXE`.
 fn app_display_name(path: &str) -> String {
-    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
-    name.strip_suffix(".app").unwrap_or(name).to_string()
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or(path);
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".app") || lower.ends_with(".exe") {
+        name[..name.len() - 4].to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 /// The face of a header chrome button, without its own hitbox occlusion.
@@ -6625,7 +6631,7 @@ pub fn run() {
         #[cfg(target_os = "windows")]
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.set_menus(vec![Menu {
-            name: "OpenMicro".into(),
+            name: crate::APP_NAME.into(),
             items: vec![
                 MenuItem::action(tr("mb_check_updates"), CheckForUpdates),
                 MenuItem::separator(),
@@ -6648,7 +6654,14 @@ pub fn run() {
                 // provide maximize/restore and Snap Layout behavior.
                 is_resizable: true,
                 window_min_size: Some(size(px(760.), px(460.))),
-                app_id: Some("ai.conol.openmicro".into()),
+                app_id: Some(
+                    if cfg!(target_os = "windows") {
+                        "local.sxie.openmicro-windows"
+                    } else {
+                        "ai.conol.openmicro"
+                    }
+                    .into(),
+                ),
                 titlebar: Some(TitleBar::title_bar_options()),
                 ..Default::default()
             },

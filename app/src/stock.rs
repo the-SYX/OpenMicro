@@ -746,20 +746,16 @@ pub fn serve(
     }
 }
 
-/// Append one timestamped line to ~/Library/Logs/OpenMicro/pad-status.log,
-/// which records how the pad's power state changes over time.
+/// Append one timestamped line to pad-status.log (~/Library/Logs/OpenMicro on
+/// macOS, %LOCALAPPDATA%\OpenMicro Windows\Logs on Windows), which records
+/// how the pad's power state changes over time.
 pub fn pad_log(line: &str) {
     use std::io::Write;
-    let Some(dir) = dirs::home_dir().map(|home| home.join("Library/Logs/OpenMicro")) else {
+    let Some(dir) = pad_log_dir() else {
         return;
     };
     let _ = std::fs::create_dir_all(&dir);
-    let stamp = std::process::Command::new("date")
-        .arg("+%Y-%m-%d %H:%M:%S")
-        .output()
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default();
+    let stamp = local_timestamp();
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -767,6 +763,41 @@ pub fn pad_log(line: &str) {
     {
         let _ = writeln!(file, "{stamp}  {line}");
     }
+}
+
+#[cfg(target_os = "windows")]
+fn pad_log_dir() -> Option<std::path::PathBuf> {
+    Some(dirs::data_local_dir()?.join(crate::APP_NAME).join("Logs"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pad_log_dir() -> Option<std::path::PathBuf> {
+    Some(dirs::home_dir()?.join("Library/Logs/OpenMicro"))
+}
+
+/// "YYYY-MM-DD HH:MM:SS" in local time.
+#[cfg(target_os = "windows")]
+fn local_timestamp() -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: SYSTEMTIME is plain integers, and GetLocalTime only fills it.
+    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
+}
+
+/// "YYYY-MM-DD HH:MM:SS" in local time.
+#[cfg(not(target_os = "windows"))]
+fn local_timestamp() -> String {
+    std::process::Command::new("date")
+        .arg("+%Y-%m-%d %H:%M:%S")
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 /// Log the power-related fields of a `device.status` reply.

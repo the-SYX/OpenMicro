@@ -195,6 +195,13 @@ fn synthesize_keystroke(mods: u8, usage: u16) {
 /// The live app-switcher session: each step is sent here while Cmd is held.
 static APP_SWITCH: Mutex<Option<Sender<bool>>> = Mutex::new(None);
 
+/// The switcher's held key: Cmd on macOS, Alt on Windows (Win+Tab would open
+/// Task View instead).
+#[cfg(target_os = "windows")]
+const APP_SWITCH_MOD: Key = Key::Alt;
+#[cfg(not(target_os = "windows"))]
+const APP_SWITCH_MOD: Key = Key::Meta;
+
 /// How long Cmd stays held after the last step, so the switcher stays open
 /// between knob detents and commits once the knob rests.
 const APP_SWITCH_HOLD: Duration = Duration::from_millis(800);
@@ -233,8 +240,8 @@ fn app_switch(reverse: bool) {
                 let _ = enigo.key(Key::Shift, Direction::Release);
             }
         };
-        if let Err(e) = enigo.key(Key::Meta, Direction::Press) {
-            eprintln!("actions: app switcher Cmd press failed: {e}");
+        if let Err(e) = enigo.key(APP_SWITCH_MOD, Direction::Press) {
+            eprintln!("actions: app switcher modifier press failed: {e}");
         }
         loop {
             match rx.recv_timeout(APP_SWITCH_HOLD) {
@@ -254,7 +261,7 @@ fn app_switch(reverse: bool) {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        let _ = enigo.key(Key::Meta, Direction::Release);
+        let _ = enigo.key(APP_SWITCH_MOD, Direction::Release);
     });
 }
 
@@ -873,7 +880,14 @@ fn short_target(target: &str) -> String {
     if t.is_empty() {
         return "—".to_string();
     }
-    if let Some((_, rest)) = t.split_once("://") {
+    if let Some((scheme, rest)) = t.split_once("://") {
+        // An app's own scheme (`slack://open`) names the app, not a site.
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "file") {
+            let mut chars = scheme.chars();
+            if let Some(first) = chars.next() {
+                return first.to_uppercase().chain(chars).collect();
+            }
+        }
         let host = rest.split(['/', '?', '#']).next().unwrap_or("");
         if host.is_empty() {
             t.to_string()

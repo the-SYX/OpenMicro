@@ -75,7 +75,7 @@ impl Menubar {
             TrayIconBuilder::new()
                 .with_icon(icon)
                 .with_icon_as_template(true)
-                .with_tooltip("OpenMicro")
+                .with_tooltip(crate::APP_NAME)
                 .build()
                 .ok()
         });
@@ -105,7 +105,7 @@ impl Menubar {
                     TrayIconBuilder::new()
                         .with_icon(icon)
                         .with_icon_as_template(true)
-                        .with_tooltip("OpenMicro")
+                        .with_tooltip(crate::APP_NAME)
                         .build()
                         .ok()
                 });

@@ -157,12 +157,27 @@ const TERMINAL_SHORTCUTS: &[ShortcutPreset] = &[
     shortcut("next_mark", "Jump to Next Mark", 0x08, 0x51),
 ];
 
+// Apps the multi-step presets bring to the front. Windows has no fixed install
+// path, so it uses the apps' URL schemes, or the App Paths name for Outlook.
+#[cfg(not(target_os = "windows"))]
+const SLACK_APP: &str = "/Applications/Slack.app";
+#[cfg(target_os = "windows")]
+const SLACK_APP: &str = "slack://open";
+#[cfg(not(target_os = "windows"))]
+const OUTLOOK_APP: &str = "/Applications/Microsoft Outlook.app";
+#[cfg(target_os = "windows")]
+const OUTLOOK_APP: &str = "outlook.exe";
+#[cfg(not(target_os = "windows"))]
+const OBSIDIAN_APP: &str = "/Applications/Obsidian.app";
+#[cfg(target_os = "windows")]
+const OBSIDIAN_APP: &str = "obsidian://open";
+
 const SLACK_SHORTCUTS: &[ShortcutPreset] = &[
     sequence(
         "search_you",
         "Search \u{201C}you\u{201D}",
         &[
-            PresetStep::Open("/Applications/Slack.app"),
+            PresetStep::Open(SLACK_APP),
             PresetStep::Delay(500),
             PresetStep::Key(0x08, 0x0a), // ⌘G
             PresetStep::Delay(200),
@@ -432,7 +447,7 @@ const OUTLOOK_SHORTCUTS: &[ShortcutPreset] = &[
         "open_calendar",
         "Open Calendar",
         &[
-            PresetStep::Open("/Applications/Microsoft Outlook.app"),
+            PresetStep::Open(OUTLOOK_APP),
             PresetStep::Delay(500),
             PresetStep::Key(0x08, 0x1f), // ⌘2
         ],
@@ -441,7 +456,7 @@ const OUTLOOK_SHORTCUTS: &[ShortcutPreset] = &[
         "open_mail",
         "Open Mail",
         &[
-            PresetStep::Open("/Applications/Microsoft Outlook.app"),
+            PresetStep::Open(OUTLOOK_APP),
             PresetStep::Delay(500),
             PresetStep::Key(0x08, 0x1e), // ⌘1
         ],
@@ -459,7 +474,7 @@ const OBSIDIAN_SHORTCUTS: &[ShortcutPreset] = &[
         "today",
         "Open \u{201C}Today\u{201D} command",
         &[
-            PresetStep::Open("/Applications/Obsidian.app"),
+            PresetStep::Open(OBSIDIAN_APP),
             PresetStep::Delay(500),
             PresetStep::Key(0x08, 0x13), // ⌘P
             PresetStep::Delay(200),
@@ -801,19 +816,29 @@ pub fn shortcut_preset(application: &str, id: &str) -> Option<&'static ShortcutP
         .find(|shortcut| shortcut.id == id)
 }
 
+/// "Slack" for `/Applications/Slack.app`, `slack://open` or `slack.exe`.
+fn open_target_name(target: &str) -> String {
+    let name = match target.split_once("://") {
+        Some((scheme, _)) => scheme,
+        None => Path::new(target)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or(target),
+    };
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 pub fn shortcut_chord_label(shortcut: &ShortcutPreset) -> String {
     if shortcut.is_sequence() {
         return shortcut
             .steps
             .iter()
             .filter_map(|step| match *step {
-                PresetStep::Open(target) => Some(format!(
-                    "Open {}",
-                    Path::new(target)
-                        .file_stem()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or(target)
-                )),
+                PresetStep::Open(target) => Some(format!("Open {}", open_target_name(target))),
                 PresetStep::Key(mods, key) => Some(format!(
                     "{}{}",
                     mods_label(shortcut_mods_for_host(mods)),
@@ -1666,13 +1691,21 @@ mod tests {
         let Action::Macro { steps } = &input.action else {
             panic!("expected a macro, got {:?}", input.action);
         };
-        assert_eq!(
-            crate::actions::macro_preview(steps),
-            "Open Slack.app ⌘G you ⌘Enter"
-        );
+        let (preview, label) = if cfg!(target_os = "windows") {
+            (
+                "Open Slack Ctrl+G you Ctrl+Enter",
+                "Open Slack · Ctrl+G · \u{201C}you\u{201D} · Ctrl+Enter",
+            )
+        } else {
+            (
+                "Open Slack.app ⌘G you ⌘Enter",
+                "Open Slack · ⌘G · \u{201C}you\u{201D} · ⌘Enter",
+            )
+        };
+        assert_eq!(crate::actions::macro_preview(steps), preview);
         assert_eq!(
             shortcut_chord_label(shortcut_preset("slack", "search_you").unwrap()),
-            "Open Slack · ⌘G · \u{201C}you\u{201D} · ⌘Enter"
+            label
         );
     }
 

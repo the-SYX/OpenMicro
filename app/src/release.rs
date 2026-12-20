@@ -259,6 +259,11 @@ pub enum ReleaseMsg {
 
 /// Check for the newest stable release without delaying UI startup.
 pub fn spawn_catalog_check() {
+    // OpenMicro Windows is its own build: upstream releases would replace it,
+    // so it never looks for them.
+    if cfg!(target_os = "windows") {
+        return;
+    }
     std::thread::spawn(|| match fetch_catalog(MANIFEST_URL) {
         Ok(catalog) => events::post(ReleaseMsg::Catalog(catalog)),
         Err(error) => events::post(ReleaseMsg::CatalogUnavailable(error)),

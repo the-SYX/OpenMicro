@@ -21,7 +21,7 @@ const MAX_IPC_MESSAGE_BYTES: usize = 4096;
 // events. Keep the local socket protocol small, but allow bounded lifecycle
 // input large enough for normal agent turns.
 const MAX_HOOK_INPUT_BYTES: usize = 16 * 1024 * 1024;
-const SOCKET_DIR: &str = "OpenMicro";
+const SOCKET_DIR: &str = crate::APP_NAME;
 const SOCKET_FILE: &str = "activity.sock";
 const WINDOWS_ENDPOINT_FILE: &str = "activity.json";
 

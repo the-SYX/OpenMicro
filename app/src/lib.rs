@@ -23,3 +23,12 @@ pub mod simple_icons;
 pub mod status;
 pub mod status_ipc;
 pub mod stock;
+
+/// Product name. The Windows build is "OpenMicro Windows": its own settings,
+/// log and activity-socket folders, so it never shares state with upstream
+/// OpenMicro.
+pub const APP_NAME: &str = if cfg!(target_os = "windows") {
+    "OpenMicro Windows"
+} else {
+    "OpenMicro"
+};

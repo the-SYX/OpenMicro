@@ -686,7 +686,7 @@ impl HostState {
     pub fn link_app(&mut self, path: &str) {
         let active = self.config.active_profile;
         for (i, profile) in self.config.profiles.iter_mut().enumerate() {
-            profile.apps.retain(|app| app != path);
+            profile.apps.retain(|app| !same_app(app, path));
             if i == active {
                 profile.apps.push(path.to_string());
             }
@@ -695,7 +695,7 @@ impl HostState {
     }
 
     pub fn unlink_app(&mut self, path: &str) {
-        self.active_profile_mut().apps.retain(|app| app != path);
+        self.active_profile_mut().apps.retain(|app| !same_app(app, path));
         let _ = self.persist();
     }
 
@@ -708,14 +708,14 @@ impl HostState {
         if !self.config.auto_switch || is_own_app(path) {
             return false;
         }
-        if self.last_front_app.as_deref() == Some(path) {
+        if self.last_front_app.as_deref().is_some_and(|last| same_app(last, path)) {
             return false;
         }
         self.last_front_app = Some(path.to_string());
         let target = self
             .visible_profile_indices()
             .into_iter()
-            .find(|&index| self.config.profiles[index].apps.iter().any(|app| app == path))
+            .find(|&index| self.config.profiles[index].apps.iter().any(|app| same_app(app, path)))
             .or_else(|| self.default_profile_index());
         let before = self.config.active_profile;
         match target {
@@ -1676,7 +1676,17 @@ fn is_own_app(path: &str) -> bool {
         return false;
     };
     let exe = exe.to_string_lossy();
-    exe == path || exe.starts_with(&format!("{}/", path.trim_end_matches('/')))
+    same_app(&exe, path) || exe.starts_with(&format!("{}/", path.trim_end_matches('/')))
+}
+
+/// Two app paths name the same app. Windows paths are case-insensitive
+/// (`EXCEL.EXE` vs `excel.exe`), macOS bundle paths are compared exactly.
+fn same_app(a: &str, b: &str) -> bool {
+    if cfg!(target_os = "windows") {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
 }
 
 #[cfg(test)]
@@ -1774,6 +1784,26 @@ mod tests {
         host.set_default_profile(second);
         assert_eq!(host.default_profile_index(), Some(second));
         assert!(!host.config.profiles[first].is_default);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_exe_paths_switch_profiles_ignoring_case() {
+        let mut host = state();
+        let default = host.config.active_profile;
+        let excel = host.add_profile(config::ProfileTemplate::Empty);
+        host.switch_profile(excel);
+        host.link_app(r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE");
+        host.switch_profile(default);
+
+        assert!(host.on_frontmost_app(Some(r"c:\program files\microsoft office\root\office16\excel.exe")));
+        assert_eq!(host.config.active_profile, excel);
+        assert!(host.on_frontmost_app(Some(r"C:\Windows\explorer.exe")));
+        assert_eq!(host.config.active_profile, default);
+
+        host.switch_profile(excel);
+        host.link_app(r"c:\program files\microsoft office\root\office16\excel.exe");
+        assert_eq!(host.config.profiles[excel].apps.len(), 1);
     }
 
     #[test]

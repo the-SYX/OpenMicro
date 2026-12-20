@@ -51,6 +51,13 @@ objc = "0.2"
 # file lives in the user's local app-data directory; the random token prevents
 # another local process from guessing a freshly-started listener's port.
 getrandom = "0.3"
+# Foreground app (per-app profiles) and local time for the pad log.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 cc = "1"

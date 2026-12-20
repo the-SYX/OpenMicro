@@ -59,6 +59,20 @@ open "$HOME/Applications/OpenMicro Local.app"
 
 The app needs **Input Monitoring** (to read the pad) and **Accessibility** (to send keystrokes). To keep those grants across rebuilds, create a self-signed code-signing certificate named **"OpenMicro Local Signing"** in your login keychain (Keychain Access → Certificate Assistant → Create a Certificate → Code Signing). The script uses it when present and falls back to ad-hoc signing otherwise; with ad-hoc signing you'll need to re-grant permissions after each build.
 
+## Windows: OpenMicro Windows (branch `windows`)
+
+The `windows` branch builds **OpenMicro Windows**, a separate x64 app with its own settings, logs and identity. It never shares state with the Mac build or with upstream OpenMicro.
+
+- **Build:** every push to `windows` runs `.github/workflows/windows.yml` on GitHub's Windows runners (tests, then `scripts/package-windows.ps1`). Download `OpenMicro-Windows-<version>-x86_64` from the run's Artifacts. You can also start a build by hand from the Actions tab.
+- **Run:** extract the zip and run `OpenMicro.exe`. The build is unsigned, so SmartScreen asks once (More info → Run anyway).
+- **Files:** settings live in `%APPDATA%\OpenMicro Windows\config.json`, and the pad log in `%LOCALAPPDATA%\OpenMicro Windows\Logs\pad-status.log`.
+- **Windows differences:**
+  - Per-app profiles link to `.exe` paths, matched without regard to case.
+  - The knob app switcher uses Alt+Tab.
+  - ⌘ in presets becomes Ctrl.
+  - The Slack and Obsidian presets open their apps through `slack://` and `obsidian://`, and Outlook through `outlook.exe`.
+- **Not on Windows yet:** traffic to the pad isn't paused while the display sleeps. The build doesn't check for updates.
+
 ## Known limits
 - Keys fire on press; no hold-to-repeat.
 - Joystick mouse mode isn't implemented for the stock pad.
